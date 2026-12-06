@@ -1,0 +1,19 @@
+[project]
+name = "ai-platform-plugin-hello"
+version = "0.1.0"
+description = "Minimal ai-platform plugin template."
+requires-python = ">=3.12"
+dependencies = ["ai-platform-core>=0.1.0"]
+
+[project.entry-points."ai_platform.plugins"]
+hello = "hello_plugin.plugin:register"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hello_plugin"]
+
+[dependency-groups]
+dev = ["pytest>=8.3"]

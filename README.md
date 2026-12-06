@@ -83,20 +83,26 @@ uv run ai-platform list            # all registered tools
 uv run ai-platform describe document.pdf.split --json
 ```
 
-Ingest a file, then run a tool on it:
+Run a tool on local files (the CLI ingests them into the artifact store for you):
 
 ```bash
-uv run ai-platform ingest report.pdf          # prints a file id
-uv run ai-platform run document.pdf.inspect --file <file-id>
-uv run ai-platform run document.pdf.split --file <file-id> --param mode=ranges \
+uv run ai-platform run document.pdf.inspect --file report.pdf
+uv run ai-platform run document.pdf.split --file report.pdf --param mode=ranges \
   --param ranges="1-3,5" --out ./out
+```
+
+Store a file explicitly and retrieve an artifact by id:
+
+```bash
+uv run ai-platform ingest report.pdf            # prints a 64-char file id
+uv run ai-platform get <file-id> --out copy.pdf
 ```
 
 Image tools work the same way:
 
 ```bash
-uv run ai-platform run image.inspect --file <file-id> --json
-uv run ai-platform run image.resize --file <file-id> --param width=800 \
+uv run ai-platform run image.inspect --file photo.jpg --json
+uv run ai-platform run image.resize --file photo.jpg --param width=800 \
   --param fit=contain --out ./out
 uv run ai-platform run image.qr --param content="https://example.com" --out ./out
 ```

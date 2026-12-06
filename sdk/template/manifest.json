@@ -1,0 +1,17 @@
+{
+  "$schema": "../manifest.schema.json",
+  "schema_version": 2,
+  "id": "hello",
+  "name": "Hello Plugin",
+  "version": "0.1.0",
+  "description": "Minimal ai-platform plugin template.",
+  "sdk": ">=0.1.0,<1.0.0",
+  "entrypoint": "hello_plugin.plugin:register",
+  "engines": [],
+  "permissions": {
+    "filesystem": "workspace-only",
+    "network": "deny",
+    "subprocess": []
+  },
+  "extras": []
+}

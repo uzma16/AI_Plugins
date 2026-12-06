@@ -1,0 +1,60 @@
+[project]
+name = "ai-platform-workspace"
+version = "0.0.0"
+description = "Local-first AI tool platform: typed, artifact-based plugins."
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv.workspace]
+members = ["packages/*", "plugins/*"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-cov>=5.0",
+    "ruff>=0.7",
+    "mypy>=1.11",
+    "jsonschema>=4.26.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "plugins/document/tests", "plugins/image/tests"]
+addopts = "-q"
+markers = [
+    "engine: requires an external engine binary (tesseract, soffice, qpdf)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["packages", "plugins", "tests"]
+extend-exclude = ["*.pdf", "*.png", "*.docx", "*.xlsx"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+exclude = ["tests/", "plugins/.*/tests/"]
+
+[[tool.mypy.overrides]]
+module = [
+    "pypdf.*",
+    "pikepdf.*",
+    "pdfplumber.*",
+    "pypdfium2.*",
+    "reportlab.*",
+    "pytesseract.*",
+    "PIL.*",
+    "docx.*",
+    "openpyxl.*",
+    "pptx.*",
+    "lxml.*",
+    "qrcode.*",
+    "barcode.*",
+    "pyzbar.*",
+    "numpy.*",
+]
+ignore_missing_imports = true

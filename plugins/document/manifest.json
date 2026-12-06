@@ -1,0 +1,66 @@
+{
+  "$schema": "../../sdk/manifest.schema.json",
+  "schema_version": 2,
+  "id": "document",
+  "name": "Document & File Management",
+  "version": "0.1.0",
+  "description": "PDF engine, office document handling, archives, and file workflows.",
+  "sdk": ">=0.1.0,<1.0.0",
+  "entrypoint": "ai_platform_document.plugin:register",
+  "engines": [
+    {
+      "id": "tesseract",
+      "kind": "binary",
+      "probe": ["tesseract", "--version"],
+      "optional": true
+    },
+    {
+      "id": "soffice",
+      "kind": "binary",
+      "probe": ["soffice", "--version"],
+      "optional": true
+    },
+    {
+      "id": "qpdf",
+      "kind": "binary",
+      "probe": ["qpdf", "--version"],
+      "optional": true
+    },
+    {
+      "id": "7z",
+      "kind": "binary",
+      "probe": ["7z"],
+      "optional": true
+    },
+    {
+      "id": "unrar",
+      "kind": "binary",
+      "probe": ["unrar"],
+      "optional": true
+    },
+    {
+      "id": "docx",
+      "kind": "python",
+      "probe": ["docx"],
+      "optional": false
+    },
+    {
+      "id": "openpyxl",
+      "kind": "python",
+      "probe": ["openpyxl"],
+      "optional": false
+    },
+    {
+      "id": "pptx",
+      "kind": "python",
+      "probe": ["pptx"],
+      "optional": false
+    }
+  ],
+  "permissions": {
+    "filesystem": "workspace-only",
+    "network": "deny",
+    "subprocess": ["tesseract", "soffice", "qpdf", "7z", "unrar"]
+  },
+  "extras": ["pdf", "ocr", "office", "archives"]
+}

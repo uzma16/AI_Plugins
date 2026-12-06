@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-platform.local/schemas/manifest.schema.json",
+  "title": "ai-platform plugin manifest (v2)",
+  "description": "Describes a plugin package: identity, entry point, optional engines, and declared permissions.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "name", "version", "entrypoint"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Path or URL of this schema, for editor support."
+    },
+    "schema_version": {
+      "const": 2
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "description": "Stable plugin id; also the tool-name namespace (e.g. `document`)."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:[-+][0-9A-Za-z.-]+)?$"
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 500
+    },
+    "sdk": {
+      "type": "string",
+      "description": "Supported ai-platform SDK range, PEP 440 style (e.g. `>=0.1.0,<1.0.0`)."
+    },
+    "entrypoint": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_]*$",
+      "description": "`module:callable` receiving the Registry."
+    },
+    "engines": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/engine" }
+    },
+    "permissions": { "$ref": "#/$defs/permissions" },
+    "extras": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_-]*$"
+      },
+      "uniqueItems": true
+    }
+  },
+  "$defs": {
+    "engine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_]*$"
+        },
+        "kind": {
+          "enum": ["python", "binary"]
+        },
+        "probe": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1,
+          "description": "Command (binary engines) or import name (python engines)."
+        },
+        "optional": {
+          "type": "boolean",
+          "default": true
+        },
+        "hint": {
+          "type": "string",
+          "maxLength": 300
+        }
+      }
+    },
+    "permissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "filesystem": {
+          "enum": ["none", "workspace-only"],
+          "default": "workspace-only"
+        },
+        "network": {
+          "enum": ["deny", "allow"],
+          "default": "deny"
+        },
+        "subprocess": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]+$"
+          },
+          "uniqueItems": true,
+          "description": "Executable names the plugin may launch (argv only, never a shell)."
+        }
+      }
+    }
+  }
+}

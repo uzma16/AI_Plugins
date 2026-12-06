@@ -1,0 +1,48 @@
+{
+  "$schema": "../../sdk/manifest.schema.json",
+  "schema_version": 2,
+  "id": "image",
+  "name": "Image & Graphics",
+  "version": "0.1.0",
+  "description": "Image editing, design composition, analysis, and deterministic generation.",
+  "sdk": ">=0.1.0,<1.0.0",
+  "entrypoint": "ai_platform_image.plugin:register",
+  "engines": [
+    {
+      "id": "pillow",
+      "kind": "python",
+      "probe": ["PIL"],
+      "optional": false
+    },
+    {
+      "id": "numpy",
+      "kind": "python",
+      "probe": ["numpy"],
+      "optional": false
+    },
+    {
+      "id": "qrcode",
+      "kind": "python",
+      "probe": ["qrcode"],
+      "optional": false
+    },
+    {
+      "id": "barcode",
+      "kind": "python",
+      "probe": ["barcode"],
+      "optional": false
+    },
+    {
+      "id": "resvg",
+      "kind": "binary",
+      "probe": ["resvg", "--version"],
+      "optional": true
+    }
+  ],
+  "permissions": {
+    "filesystem": "workspace-only",
+    "network": "deny",
+    "subprocess": ["resvg"]
+  },
+  "extras": ["qr-read"]
+}
