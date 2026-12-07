@@ -14,7 +14,10 @@ def test_list_json(capsys, tmp_path: Path) -> None:
     assert "document.pdf.inspect" in names
     assert "image.draw" in names
     assert "image.qr" in names
-    assert len(names) == 100
+    assert "document.excel.pivot" in names
+    assert "document.pptx.redesign" in names
+    assert "document.files.categorise" in names
+    assert len(names) == 106
 
 
 def test_describe_json(capsys, tmp_path: Path) -> None:
@@ -154,7 +157,7 @@ def test_catalog_out(capsys, tmp_path: Path) -> None:
     catalog_path = tmp_path / "catalog.json"
     assert main(["--home", str(tmp_path), "catalog", "--out", str(catalog_path)]) == 0
     catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
-    assert len(catalog["tools"]) == 100
+    assert len(catalog["tools"]) == 106
     edges = {(edge["source"], edge["target"]) for edge in catalog["conversions"]}
     assert ("pdf", "png") in edges
     assert ("png", "pdf") in edges

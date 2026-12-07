@@ -313,6 +313,11 @@ def format_word(ctx: ToolContext, req: WordFormatIn) -> WordFormatOut:
     return WordFormatOut(paragraphs_styled=styled, artifact=artifact)
 
 
+class SectionChange(Input):
+    section: str
+    similarity: float
+
+
 class WordCompareIn(Input):
     a: FileRef
     b: FileRef
@@ -327,20 +332,62 @@ class WordCompareOut(Input):
     similarity: float
     added_lines: int
     removed_lines: int
+    sections_a: int
+    sections_b: int
+    missing_in_a: list[str]
+    missing_in_b: list[str]
+    changed_sections: list[SectionChange]
     diff: str | None = None
+
+
+def _sections(document: Any) -> dict[str, tuple[str, list[str]]]:
+    sections: dict[str, tuple[str, list[str]]] = {}
+    current: str | None = None
+    for paragraph in document.paragraphs:
+        style = paragraph.style.name.lower()
+        text = paragraph.text.strip()
+        if style.startswith("heading") or style == "title":
+            if not text:
+                continue
+            current = text
+            sections.setdefault(text.lower(), (text, []))
+        elif current is not None and text:
+            sections[current.lower()][1].append(text)
+    return sections
 
 
 @tool(
     name="document.word.compare",
-    summary="Compare two DOCX files by paragraph text.",
+    summary="Compare two DOCX files by paragraph text and heading sections.",
     inputs=WordCompareIn,
     outputs=WordCompareOut,
     engines=("docx",),
     tags=("word", "compare"),
 )
 def compare_word(ctx: ToolContext, req: WordCompareIn) -> WordCompareOut:
-    lines_a = _document_lines(_open(ctx, req.a), req.include_tables)
-    lines_b = _document_lines(_open(ctx, req.b), req.include_tables)
+    document_a = _open(ctx, req.a)
+    document_b = _open(ctx, req.b)
+    lines_a = _document_lines(document_a, req.include_tables)
+    lines_b = _document_lines(document_b, req.include_tables)
+    sections_a = _sections(document_a)
+    sections_b = _sections(document_b)
+    missing_in_a = [
+        name for key, (name, _) in sections_b.items() if key not in sections_a
+    ]
+    missing_in_b = [
+        name for key, (name, _) in sections_a.items() if key not in sections_b
+    ]
+    changed_sections: list[SectionChange] = []
+    for key, (name, body) in sections_a.items():
+        if key not in sections_b:
+            continue
+        similarity = difflib.SequenceMatcher(
+            None, body, sections_b[key][1]
+        ).ratio()
+        if similarity < 1.0:
+            changed_sections.append(
+                SectionChange(section=name, similarity=round(similarity, 6))
+            )
     matcher = difflib.SequenceMatcher(None, lines_a, lines_b)
     ratio = matcher.ratio()
     diff_lines = list(
@@ -364,11 +411,17 @@ def compare_word(ctx: ToolContext, req: WordCompareIn) -> WordCompareOut:
         similarity=round(ratio, 6),
         added_lines=added,
         removed_lines=removed,
+        sections_a=len(sections_a),
+        sections_b=len(sections_b),
+        missing_in_a=missing_in_a,
+        missing_in_b=missing_in_b,
+        changed_sections=changed_sections,
         diff=diff_text,
     )
 
 
 __all__ = [
+    "SectionChange",
     "WordCompareIn",
     "WordCompareOut",
     "WordCreateIn",

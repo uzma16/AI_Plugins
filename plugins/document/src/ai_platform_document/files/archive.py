@@ -21,7 +21,7 @@ from pydantic import Field
 
 from .._shared.schemas import Input
 
-ArchiveFormat = Literal["zip", "7z"]
+ArchiveFormat = Literal["zip", "7z", "rar"]
 
 
 def _archive_kind(ctx: ToolContext, ref: FileRef) -> str:
@@ -63,7 +63,7 @@ class ArchiveCreateOut(Input):
 
 @tool(
     name="document.archive.create",
-    summary="Bundle files into a ZIP (or 7z when the engine is installed).",
+    summary="Bundle files into a ZIP, or 7z/RAR when the engine is installed.",
     inputs=ArchiveCreateIn,
     outputs=ArchiveCreateOut,
     side_effect=SideEffect.WRITE_ARTIFACT,
@@ -87,7 +87,7 @@ def create_archive(ctx: ToolContext, req: ArchiveCreateIn) -> ArchiveCreateOut:
                 )
                 archive.write(source, arcname=name)
     else:
-        require_engine("7z")
+        require_engine(req.format)
         staging = ctx.temp_path("archive-staging")
         staging.mkdir()
         used = set()
@@ -99,14 +99,22 @@ def create_archive(ctx: ToolContext, req: ArchiveCreateIn) -> ArchiveCreateOut:
             )
             shutil.copy2(source, staging / name)
             names.append(name)
-        proc = _run(["7z", "a", "-y", str(output), *names], cwd=staging)
+        if req.format == "7z":
+            argv = ["7z", "a", "-y", str(output), *names]
+        else:
+            argv = ["rar", "a", "-y", str(output), *names]
+        proc = _run(argv, cwd=staging)
         if proc.returncode != 0 or not output.exists():
             raise ToolError(
                 ErrorCode.ENGINE_FAILED,
-                "7z did not produce an archive",
+                f"{req.format} did not produce an archive",
                 details={"output": (proc.stdout + proc.stderr)[-2000:]},
             )
-    mime = "application/zip" if req.format == "zip" else "application/x-7z-compressed"
+    mime = {
+        "zip": "application/zip",
+        "7z": "application/x-7z-compressed",
+        "rar": "application/vnd.rar",
+    }[req.format]
     artifact = ctx.emit(output, filename=output.name, mime=mime)
     return ArchiveCreateOut(
         entry_count=len(req.files), format=req.format, artifact=artifact

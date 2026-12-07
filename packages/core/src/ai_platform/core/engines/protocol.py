@@ -39,6 +39,10 @@ _BINARY_ENGINES: dict[str, tuple[tuple[str, ...], str]] = {
         ("unrar",),
         "Install unrar and add it to PATH for RAR archives.",
     ),
+    "rar": (
+        ("rar",),
+        "Install the WinRAR rar CLI and add it to PATH to create RAR archives.",
+    ),
     "resvg": (
         ("resvg", "--version"),
         "Install resvg (github.com/linebender/resvg) and add it to PATH for SVG rasterization.",

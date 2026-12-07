@@ -39,6 +39,12 @@
       "optional": true
     },
     {
+      "id": "rar",
+      "kind": "binary",
+      "probe": ["rar"],
+      "optional": true
+    },
+    {
       "id": "docx",
       "kind": "python",
       "probe": ["docx"],
@@ -60,7 +66,7 @@
   "permissions": {
     "filesystem": "workspace-only",
     "network": "deny",
-    "subprocess": ["tesseract", "soffice", "qpdf", "7z", "unrar"]
+    "subprocess": ["tesseract", "soffice", "qpdf", "7z", "unrar", "rar"]
   },
   "extras": ["pdf", "ocr", "office", "archives"]
 }

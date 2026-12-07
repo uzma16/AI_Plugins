@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import difflib
+import re
 from typing import Any, Literal
 
 from ai_platform.core import (
@@ -13,14 +14,24 @@ from ai_platform.core import (
     tool,
 )
 from pptx import Presentation
+from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE_TYPE
-from pptx.util import Inches
+from pptx.enum.text import PP_ALIGN
+from pptx.util import Inches, Pt
 from pydantic import Field
 
 from .._shared.page_ops import groups as resolve_groups
+from .._shared.page_ops import pages as resolve_slides
 from .._shared.schemas import Input, slug_of, stem_of
 
 PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+_HEX_RE = re.compile(r"^#?[0-9a-fA-F]{6}$")
+_ALIGNMENTS = {
+    "left": PP_ALIGN.LEFT,
+    "center": PP_ALIGN.CENTER,
+    "right": PP_ALIGN.RIGHT,
+    "justify": PP_ALIGN.JUSTIFY,
+}
 _LayoutKind = Literal["title", "title_content", "title_only", "blank"]
 _LAYOUT_INDEX: dict[str, int] = {
     "title": 0,
@@ -233,6 +244,284 @@ def edit_pptx(ctx: ToolContext, req: PptxEditIn) -> PptxEditOut:
     )
 
 
+def _rgb(value: str) -> RGBColor:
+    if not _HEX_RE.fullmatch(value):
+        raise ToolError(
+            ErrorCode.INVALID_INPUT,
+            f"invalid colour {value!r}; expected six hex digits like '1F3864'",
+        )
+    digits = value.lstrip("#").upper()
+    return RGBColor(  # type: ignore[no-untyped-call]
+        int(digits[0:2], 16), int(digits[2:4], 16), int(digits[4:6], 16)
+    )
+
+
+def _is_title_shape(slide: Any, shape: Any) -> bool:
+    title = slide.shapes.title
+    return title is not None and shape.shape_id == title.shape_id
+
+
+def _style_paragraphs(
+    frame: Any,
+    *,
+    font_name: str | None,
+    font_size: float | None,
+    bold: bool | None,
+    italic: bool | None,
+    color: RGBColor | None,
+    alignment: Any | None,
+) -> tuple[int, int]:
+    paragraphs = 0
+    runs = 0
+    for paragraph in frame.paragraphs:
+        touched = False
+        if alignment is not None:
+            paragraph.alignment = alignment
+            touched = True
+        for run in paragraph.runs:
+            if font_name is not None:
+                run.font.name = font_name
+            if font_size is not None:
+                run.font.size = Pt(font_size)
+            if bold is not None:
+                run.font.bold = bold
+            if italic is not None:
+                run.font.italic = italic
+            if color is not None:
+                run.font.color.rgb = color
+            runs += 1
+            touched = True
+        if touched:
+            paragraphs += 1
+    return paragraphs, runs
+
+
+_StyleScope = Literal["all", "title", "body"]
+
+
+class PptxFormatIn(Input):
+    file: FileRef
+    slides: str = "all"
+    scope: _StyleScope = "all"
+    font_name: str | None = None
+    font_size: float | None = Field(default=None, ge=4, le=400)
+    bold: bool | None = None
+    italic: bool | None = None
+    color: str | None = None
+    alignment: Literal["left", "center", "right", "justify"] | None = None
+    output_filename: str | None = None
+
+
+class PptxFormatOut(Input):
+    slides_styled: int
+    paragraphs_styled: int
+    runs_styled: int
+    artifact: ArtifactRef
+
+
+@tool(
+    name="document.pptx.format",
+    summary="Apply font, size, weight, colour and alignment to slide text runs.",
+    inputs=PptxFormatIn,
+    outputs=PptxFormatOut,
+    side_effect=SideEffect.WRITE_ARTIFACT,
+    engines=("pptx",),
+    tags=("powerpoint", "format"),
+)
+def format_pptx(ctx: ToolContext, req: PptxFormatIn) -> PptxFormatOut:
+    if all(
+        value is None
+        for value in (
+            req.font_name,
+            req.font_size,
+            req.bold,
+            req.italic,
+            req.color,
+            req.alignment,
+        )
+    ):
+        raise ToolError(ErrorCode.INVALID_INPUT, "provide at least one style field")
+    color = _rgb(req.color) if req.color is not None else None
+    alignment = _ALIGNMENTS[req.alignment] if req.alignment is not None else None
+    presentation = _open(ctx, req.file)
+    slides = list(presentation.slides)
+    indices = resolve_slides(req.slides, len(slides))
+    slides_styled = 0
+    paragraphs_styled = 0
+    runs_styled = 0
+    for index in indices:
+        slide = slides[index]
+        styled = False
+        for shape in slide.shapes:
+            if not shape.has_text_frame:
+                continue
+            is_title = _is_title_shape(slide, shape)
+            if req.scope == "title" and not is_title:
+                continue
+            if req.scope == "body" and is_title:
+                continue
+            paragraphs, runs = _style_paragraphs(
+                shape.text_frame,
+                font_name=req.font_name,
+                font_size=req.font_size,
+                bold=req.bold,
+                italic=req.italic,
+                color=color,
+                alignment=alignment,
+            )
+            paragraphs_styled += paragraphs
+            runs_styled += runs
+            styled = styled or paragraphs > 0
+        if styled:
+            slides_styled += 1
+    filename = req.output_filename or f"{stem_of(req.file)}-styled.pptx"
+    artifact = _save(ctx, presentation, filename)
+    return PptxFormatOut(
+        slides_styled=slides_styled,
+        paragraphs_styled=paragraphs_styled,
+        runs_styled=runs_styled,
+        artifact=artifact,
+    )
+
+
+class GradientIn(Input):
+    start: str
+    end: str
+    angle: int = Field(default=90, ge=0, le=360)
+
+
+class PptxRedesignIn(Input):
+    file: FileRef
+    slides: str = "all"
+    aspect: Literal["16:9", "4:3"] | None = None
+    background: str | None = None
+    gradient: GradientIn | None = None
+    title_font: str | None = None
+    title_size: float | None = Field(default=None, ge=4, le=400)
+    title_color: str | None = None
+    body_font: str | None = None
+    body_size: float | None = Field(default=None, ge=4, le=400)
+    body_color: str | None = None
+    output_filename: str | None = None
+
+
+class PptxRedesignOut(Input):
+    slide_count: int
+    slides_restyled: int
+    backgrounds_applied: int
+    aspect: str | None
+    artifact: ArtifactRef
+
+
+@tool(
+    name="document.pptx.redesign",
+    summary="Restyle a deck: aspect ratio, solid/gradient backgrounds, title and body type.",
+    inputs=PptxRedesignIn,
+    outputs=PptxRedesignOut,
+    side_effect=SideEffect.WRITE_ARTIFACT,
+    engines=("pptx",),
+    tags=("powerpoint", "redesign", "format"),
+)
+def redesign_pptx(ctx: ToolContext, req: PptxRedesignIn) -> PptxRedesignOut:
+    if req.background is not None and req.gradient is not None:
+        raise ToolError(
+            ErrorCode.INVALID_INPUT, "`background` and `gradient` are mutually exclusive"
+        )
+    if all(
+        value is None
+        for value in (
+            req.aspect,
+            req.background,
+            req.gradient,
+            req.title_font,
+            req.title_size,
+            req.title_color,
+            req.body_font,
+            req.body_size,
+            req.body_color,
+        )
+    ):
+        raise ToolError(ErrorCode.INVALID_INPUT, "provide at least one redesign field")
+    background = _rgb(req.background) if req.background is not None else None
+    gradient = None
+    if req.gradient is not None:
+        gradient = (
+            _rgb(req.gradient.start),
+            _rgb(req.gradient.end),
+            req.gradient.angle,
+        )
+    title_color = _rgb(req.title_color) if req.title_color is not None else None
+    body_color = _rgb(req.body_color) if req.body_color is not None else None
+    presentation = _open(ctx, req.file)
+    if req.aspect == "16:9":
+        presentation.slide_width = Inches(13.333)
+        presentation.slide_height = Inches(7.5)
+    elif req.aspect == "4:3":
+        presentation.slide_width = Inches(10)
+        presentation.slide_height = Inches(7.5)
+    slides = list(presentation.slides)
+    indices = resolve_slides(req.slides, len(slides))
+    slides_restyled = 0
+    backgrounds_applied = 0
+    for index in indices:
+        slide = slides[index]
+        changed = False
+        if background is not None:
+            fill = slide.background.fill
+            fill.solid()
+            fill.fore_color.rgb = background
+            backgrounds_applied += 1
+            changed = True
+        elif gradient is not None:
+            start, end, angle = gradient
+            fill = slide.background.fill
+            fill.gradient()
+            fill.gradient_angle = angle
+            stops = fill.gradient_stops
+            stops[0].color.rgb = start
+            stops[-1].color.rgb = end
+            backgrounds_applied += 1
+            changed = True
+        for shape in slide.shapes:
+            if not shape.has_text_frame:
+                continue
+            if _is_title_shape(slide, shape):
+                font_name, font_size, color = (
+                    req.title_font,
+                    req.title_size,
+                    title_color,
+                )
+            else:
+                font_name, font_size, color = (
+                    req.body_font,
+                    req.body_size,
+                    body_color,
+                )
+            if font_name is None and font_size is None and color is None:
+                continue
+            paragraphs, _ = _style_paragraphs(
+                shape.text_frame,
+                font_name=font_name,
+                font_size=font_size,
+                bold=None,
+                italic=None,
+                color=color,
+                alignment=None,
+            )
+            changed = changed or paragraphs > 0
+        if changed:
+            slides_restyled += 1
+    filename = req.output_filename or f"{stem_of(req.file)}-redesigned.pptx"
+    artifact = _save(ctx, presentation, filename)
+    return PptxRedesignOut(
+        slide_count=len(presentation.slides),
+        slides_restyled=slides_restyled,
+        backgrounds_applied=backgrounds_applied,
+        aspect=req.aspect,
+        artifact=artifact,
+    )
+
+
 def _blank_layout(presentation: Any) -> Any:
     for layout in presentation.slide_layouts:
         if layout.name.lower() == "blank":
@@ -404,6 +693,7 @@ def compare_pptx(ctx: ToolContext, req: PptxCompareIn) -> PptxCompareOut:
 
 
 __all__ = [
+    "GradientIn",
     "PptxCompareIn",
     "PptxCompareOut",
     "PptxCreateIn",
@@ -412,14 +702,20 @@ __all__ = [
     "PptxEditOut",
     "PptxExtractTextIn",
     "PptxExtractTextOut",
+    "PptxFormatIn",
+    "PptxFormatOut",
     "PptxMergeIn",
     "PptxMergeOut",
+    "PptxRedesignIn",
+    "PptxRedesignOut",
     "PptxSplitIn",
     "PptxSplitOut",
     "compare_pptx",
     "create_pptx",
     "edit_pptx",
     "extract_pptx_text",
+    "format_pptx",
     "merge_pptx",
+    "redesign_pptx",
     "split_pptx",
 ]

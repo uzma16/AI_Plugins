@@ -41,6 +41,8 @@ class CompareOut(Input):
     pages_a: int
     pages_b: int
     page_count_delta: int
+    pages_missing_in_a: list[int]
+    pages_missing_in_b: list[int]
     identical: bool
     average_similarity: float | None
     pages: list[PageComparison]
@@ -117,6 +119,8 @@ def compare(ctx: ToolContext, req: CompareIn) -> CompareOut:
         pages_a=len(texts_a),
         pages_b=len(texts_b),
         page_count_delta=len(texts_b) - len(texts_a),
+        pages_missing_in_a=list(range(overlap + 1, len(texts_b) + 1)),
+        pages_missing_in_b=list(range(overlap + 1, len(texts_a) + 1)),
         identical=identical,
         average_similarity=round(average, 6) if average is not None else None,
         pages=comparisons,

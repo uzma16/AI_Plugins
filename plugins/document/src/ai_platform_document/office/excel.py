@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from ai_platform.core import (
@@ -513,6 +514,8 @@ class ExcelCompareIn(Input):
 class ExcelCompareOut(Input):
     sheets_a: list[str]
     sheets_b: list[str]
+    sheets_missing_in_a: list[str]
+    sheets_missing_in_b: list[str]
     compared_cells: int
     differing_cells: int
     identical: bool
@@ -566,11 +569,254 @@ def compare_excel(ctx: ToolContext, req: ExcelCompareIn) -> ExcelCompareOut:
     return ExcelCompareOut(
         sheets_a=sheets_a,
         sheets_b=sheets_b,
+        sheets_missing_in_a=[name for name in sheets_b if name not in sheets_a],
+        sheets_missing_in_b=[name for name in sheets_a if name not in sheets_b],
         compared_cells=compared,
         differing_cells=differing,
         identical=sheets_a == sheets_b and differing == 0,
         diffs=diffs,
     )
+
+
+class PivotValue(Input):
+    column: str
+    aggregation: Aggregation = "sum"
+
+
+class ExcelPivotIn(Input):
+    file: FileRef
+    sheet: str | None = None
+    rows: list[str] = Field(min_length=1)
+    columns: list[str] = Field(default_factory=list)
+    values: list[PivotValue] = Field(min_length=1)
+    header_row: int = Field(default=1, ge=1)
+    include_totals: bool = True
+    output_sheet: str = "pivot"
+    max_groups: int = Field(default=1000, ge=1, le=10_000)
+    output_filename: str | None = None
+
+
+class PivotGroup(Input):
+    key: str
+    values: dict[str, float | int | None]
+
+
+class ExcelPivotOut(Input):
+    row_fields: list[str]
+    column_fields: list[str]
+    value_fields: list[str]
+    headers: list[str]
+    groups: list[PivotGroup]
+    group_count: int
+    truncated: bool
+    totals: dict[str, float | int | None] | None
+    pivot_sheet: str
+    artifact: ArtifactRef
+
+
+@dataclass
+class _Cell:
+    numbers: list[float]
+    count: int = 0
+
+
+def _aggregate(cell: _Cell | None, aggregation: Aggregation) -> float | int | None:
+    if aggregation == "count":
+        return cell.count if cell is not None else 0
+    if cell is None or not cell.numbers:
+        return None
+    if aggregation == "sum":
+        return round(sum(cell.numbers), 6)
+    if aggregation == "avg":
+        return round(sum(cell.numbers) / len(cell.numbers), 6)
+    if aggregation == "min":
+        return round(min(cell.numbers), 6)
+    return round(max(cell.numbers), 6)
+
+
+def _merge(cells: list[_Cell]) -> _Cell:
+    merged = _Cell([])
+    for cell in cells:
+        merged.numbers.extend(cell.numbers)
+        merged.count += cell.count
+    return merged
+
+
+@tool(
+    name="document.excel.pivot",
+    summary="Build a cross-tab pivot sheet with row/column groups and aggregations.",
+    inputs=ExcelPivotIn,
+    outputs=ExcelPivotOut,
+    side_effect=SideEffect.WRITE_ARTIFACT,
+    engines=("openpyxl",),
+    tags=("excel", "pivot", "summary"),
+)
+def pivot_excel(ctx: ToolContext, req: ExcelPivotIn) -> ExcelPivotOut:
+    if len(set(req.rows)) != len(req.rows):
+        raise ToolError(ErrorCode.INVALID_INPUT, "row fields must not repeat")
+    labels = [f"{spec.aggregation}({spec.column})" for spec in req.values]
+    if len(set(labels)) != len(labels):
+        raise ToolError(
+            ErrorCode.INVALID_INPUT, "value fields must not repeat the same column/aggregation"
+        )
+    if len(req.output_sheet) > 31:
+        raise ToolError(ErrorCode.INVALID_INPUT, "sheet names are limited to 31 characters")
+
+    values_workbook = _open(ctx, req.file, values=True)
+    try:
+        worksheet = _sheet(values_workbook, req.sheet)
+        rows = _rows_of(worksheet, 100_000)
+    finally:
+        values_workbook.close()
+    if len(rows) < req.header_row:
+        raise ToolError(ErrorCode.INVALID_INPUT, "sheet has no header row")
+    headers = ["" if value is None else str(value) for value in rows[req.header_row - 1]]
+    fields = [*req.rows, *req.columns, *(spec.column for spec in req.values)]
+    missing = [field for field in fields if field not in headers]
+    if missing:
+        raise ToolError(
+            ErrorCode.INVALID_INPUT,
+            f"unknown column(s): {', '.join(missing)}",
+            hint=f"Headers: {', '.join(headers)}",
+        )
+    row_index = [headers.index(field) for field in req.rows]
+    column_index = [headers.index(field) for field in req.columns]
+    value_specs = [
+        (label, headers.index(spec.column), spec.aggregation)
+        for label, spec in zip(labels, req.values, strict=True)
+    ]
+
+    cells: dict[tuple[tuple[str, ...], tuple[str, ...]], dict[str, _Cell]] = {}
+    row_keys: set[tuple[str, ...]] = set()
+    column_keys: set[tuple[str, ...]] = set()
+    for row in rows[req.header_row :]:
+        row_key = tuple(_text(row, index) for index in row_index)
+        column_key = tuple(_text(row, index) for index in column_index)
+        row_keys.add(row_key)
+        column_keys.add(column_key)
+        bucket = cells.setdefault((row_key, column_key), {})
+        for label, index, _aggregation_name in value_specs:
+            cell = bucket.setdefault(label, _Cell([]))
+            value = row[index] if index < len(row) else None
+            if value is None or value == "":
+                continue
+            cell.count += 1
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                cell.numbers.append(float(value))
+
+    ordered_rows = sorted(row_keys)
+    ordered_columns = sorted(column_keys)
+    header_specs = _header_specs(ordered_columns, labels, bool(req.columns))
+    total_labels = [f"Total · {label}" for label in labels] if req.include_totals else []
+    group_count = len(ordered_rows)
+    output_columns = max(1, len(header_specs) + len(total_labels))
+    if group_count * output_columns > 200_000:
+        raise ToolError(
+            ErrorCode.LIMIT_EXCEEDED, "pivot would produce more than 200,000 output cells"
+        )
+
+    aggregations = {label: name for label, _index, name in value_specs}
+    groups: list[PivotGroup] = []
+    for row_key in ordered_rows:
+        values: dict[str, float | int | None] = {}
+        for header, column_key, label in header_specs:
+            lookup = cells.get((row_key, column_key), {}).get(label)
+            values[header] = _aggregate(lookup, aggregations[label])
+        for label, total_label in zip(labels, total_labels, strict=True):
+            merged = _merge(
+                [
+                    cells.get((row_key, column_key), {}).get(label, _Cell([]))
+                    for column_key in ordered_columns
+                ]
+            )
+            values[total_label] = _aggregate(merged, aggregations[label])
+        groups.append(PivotGroup(key=" / ".join(row_key), values=values))
+
+    totals: dict[str, float | int | None] | None = None
+    if req.include_totals:
+        totals = {}
+        for header, column_key, label in header_specs:
+            merged = _merge(
+                [
+                    cells.get((row_key, column_key), {}).get(label, _Cell([]))
+                    for row_key in ordered_rows
+                ]
+            )
+            totals[header] = _aggregate(merged, aggregations[label])
+        for label, total_label in zip(labels, total_labels, strict=True):
+            merged = _merge(
+                [
+                    cells.get((row_key, column_key), {}).get(label, _Cell([]))
+                    for row_key in ordered_rows
+                    for column_key in ordered_columns
+                ]
+            )
+            totals[total_label] = _aggregate(merged, aggregations[label])
+
+    workbook = _open(ctx, req.file)
+    if req.output_sheet in workbook.sheetnames:
+        workbook.remove(workbook[req.output_sheet])
+    pivot = workbook.create_sheet(req.output_sheet)
+    header_cells = [*req.rows, *(header for header, _column, _label in header_specs)]
+    pivot.append([*header_cells, *total_labels])
+    for cell in pivot[1]:
+        cell.font = Font(bold=True)
+    for row_key, group in zip(ordered_rows, groups, strict=True):
+        line: list[CellValue] = [
+            *row_key,
+            *(group.values[header] for header, _column, _label in header_specs),
+            *(group.values[label] for label in total_labels),
+        ]
+        pivot.append(line)
+    if totals is not None:
+        summary: list[CellValue] = ["Total", *(None for _ in req.rows[1:])]
+        summary.extend(totals[header] for header, _column, _label in header_specs)
+        summary.extend(totals[label] for label in total_labels)
+        pivot.append(summary)
+        for cell in pivot[pivot.max_row]:
+            cell.font = Font(bold=True)
+    pivot.freeze_panes = "A2"
+    for index in range(1, len(header_cells) + len(total_labels) + 1):
+        pivot.column_dimensions[get_column_letter(index)].width = 18
+
+    ctx.warn(
+        "COMPUTED_PIVOT",
+        "this is a computed cross-tab sheet, not a native Excel PivotTable.",
+    )
+    filename = req.output_filename or f"{stem_of(req.file)}-pivot.xlsx"
+    artifact = _save(ctx, workbook, filename)
+    truncated = group_count > req.max_groups
+    return ExcelPivotOut(
+        row_fields=list(req.rows),
+        column_fields=list(req.columns),
+        value_fields=labels,
+        headers=[header for header, _column, _label in header_specs],
+        groups=groups[: req.max_groups],
+        group_count=group_count,
+        truncated=truncated,
+        totals=totals,
+        pivot_sheet=req.output_sheet,
+        artifact=artifact,
+    )
+
+
+def _text(row: list[Any], index: int) -> str:
+    if index >= len(row) or row[index] is None:
+        return ""
+    return str(row[index])
+
+
+def _header_specs(
+    column_keys: list[tuple[str, ...]], labels: list[str], has_columns: bool
+) -> list[tuple[str, tuple[str, ...], str]]:
+    if not has_columns:
+        return [(label, (), label) for label in labels]
+    specs: list[tuple[str, tuple[str, ...], str]] = []
+    for column_key in column_keys:
+        prefix = " / ".join(column_key)
+        for label in labels:
+            specs.append((f"{prefix} · {label}", column_key, label))
+    return specs
 
 
 __all__ = [
@@ -584,15 +830,19 @@ __all__ = [
     "ExcelFormatOut",
     "ExcelFormulaIn",
     "ExcelFormulaOut",
+    "ExcelPivotIn",
+    "ExcelPivotOut",
     "ExcelReadIn",
     "ExcelReadOut",
     "ExcelSummaryIn",
     "ExcelSummaryOut",
+    "PivotValue",
     "chart_excel",
     "compare_excel",
     "create_excel",
     "edit_excel",
     "format_excel",
+    "pivot_excel",
     "read_excel",
     "set_formulas",
     "summarize_excel",

@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 from ai_platform.core import ErrorCode, FileRef, ToolResult
 from ai_platform.core.engines.protocol import status
+from pptx import Presentation
+from pptx.util import Inches
 
 
 def run_ok(runner, name: str, params: dict) -> ToolResult:
@@ -161,6 +163,8 @@ def test_excel_create_read_edit_format_formulas_summary_chart_compare(runner) ->
     ).data
     assert compared["identical"] is False
     assert compared["differing_cells"] >= 1
+    assert compared["sheets_missing_in_a"] == ["Extra"]
+    assert compared["sheets_missing_in_b"] == []
 
 
 def test_powerpoint_create_edit_merge_split_compare(runner) -> None:
@@ -215,6 +219,184 @@ def test_powerpoint_create_edit_merge_split_compare(runner) -> None:
     ).data
     assert split["part_count"] == 2
     assert [part["slide_count"] for part in split["parts"]] == [2, 3]
+
+
+def test_powerpoint_format_and_redesign(runner) -> None:
+    created = run_ok(
+        runner,
+        "document.pptx.create",
+        {
+            "slides": [
+                {"title": "Title", "bullets": ["One", "Two"]},
+                {"title": "Second", "bullets": ["Three"]},
+            ]
+        },
+    ).data
+    deck = as_input(created["artifact"])
+
+    formatted = run_ok(
+        runner,
+        "document.pptx.format",
+        {"file": deck, "font_size": 20, "color": "#112233"},
+    ).data
+    assert formatted["slides_styled"] == 2
+    assert formatted["paragraphs_styled"] >= 4
+    assert formatted["runs_styled"] >= 4
+
+    titles_only = run_ok(
+        runner,
+        "document.pptx.format",
+        {"file": deck, "slides": "1", "scope": "title", "bold": True},
+    ).data
+    assert titles_only["slides_styled"] == 1
+
+    invalid_colour = runner.run(
+        "document.pptx.format", {"file": deck, "color": "nothex"}
+    )
+    assert invalid_colour.error is not None
+    assert invalid_colour.error.code == ErrorCode.INVALID_INPUT
+
+    no_style = runner.run("document.pptx.format", {"file": deck})
+    assert no_style.error is not None
+    assert no_style.error.code == ErrorCode.INVALID_INPUT
+
+    redesigned = run_ok(
+        runner,
+        "document.pptx.redesign",
+        {
+            "file": deck,
+            "aspect": "4:3",
+            "gradient": {"start": "FFFFFF", "end": "112233", "angle": 45},
+            "title_font": "Georgia",
+            "body_font": "Verdana",
+            "body_size": 18,
+        },
+    ).data
+    assert redesigned["slides_restyled"] == 2
+    assert redesigned["backgrounds_applied"] == 2
+    assert redesigned["aspect"] == "4:3"
+
+    stored = runner.store.resolve(redesigned["artifact"]["id"]).path
+    reopened = Presentation(str(stored))
+    assert reopened.slide_width == Inches(10)
+    assert reopened.slides[0].background.fill.type is not None
+
+    conflict = runner.run(
+        "document.pptx.redesign",
+        {
+            "file": deck,
+            "background": "FFFFFF",
+            "gradient": {"start": "000000", "end": "FFFFFF"},
+        },
+    )
+    assert conflict.error is not None
+    assert conflict.error.code == ErrorCode.INVALID_INPUT
+
+
+def test_excel_pivot_cross_tab(runner) -> None:
+    created = run_ok(
+        runner,
+        "document.excel.create",
+        {
+            "sheets": [
+                {
+                    "name": "Sales",
+                    "headers": ["Region", "Product", "Units"],
+                    "rows": [
+                        ["North", "Widget", 3],
+                        ["North", "Gadget", 4],
+                        ["South", "Widget", 7],
+                    ],
+                }
+            ]
+        },
+    ).data
+    xlsx = as_input(created["artifact"])
+
+    result = run_ok(
+        runner,
+        "document.excel.pivot",
+        {
+            "file": xlsx,
+            "rows": ["Region"],
+            "columns": ["Product"],
+            "values": [{"column": "Units", "aggregation": "sum"}],
+            "include_totals": True,
+        },
+    )
+    assert any(warning.code == "COMPUTED_PIVOT" for warning in result.warnings)
+    pivot = result.data
+    assert pivot["row_fields"] == ["Region"]
+    assert pivot["column_fields"] == ["Product"]
+    assert pivot["headers"] == ["Gadget · sum(Units)", "Widget · sum(Units)"]
+    assert pivot["group_count"] == 2
+    groups = {group["key"]: group["values"] for group in pivot["groups"]}
+    assert groups["North"]["Widget · sum(Units)"] == 3
+    assert groups["North"]["Total · sum(Units)"] == 7
+    assert groups["South"]["Gadget · sum(Units)"] is None
+    assert pivot["totals"]["Widget · sum(Units)"] == 10
+    assert pivot["totals"]["Total · sum(Units)"] == 14
+
+    reread = run_ok(
+        runner,
+        "document.excel.read",
+        {"file": as_input(pivot["artifact"]), "sheet": "pivot"},
+    ).data
+    assert reread["sheets"][0]["headers"][0] == "Region"
+
+
+def test_word_compare_reports_sections(runner) -> None:
+    base = as_input(
+        run_ok(
+            runner,
+            "document.word.create",
+            {
+                "headings": [
+                    {"text": "Intro", "level": 1},
+                    {"text": "Methods", "level": 1},
+                ],
+                "paragraphs": ["alpha"],
+            },
+        ).data["artifact"]
+    )
+    other = as_input(
+        run_ok(
+            runner,
+            "document.word.create",
+            {
+                "headings": [
+                    {"text": "Intro", "level": 1},
+                    {"text": "Results", "level": 1},
+                ],
+                "paragraphs": ["beta"],
+            },
+        ).data["artifact"]
+    )
+
+    compared = run_ok(runner, "document.word.compare", {"a": base, "b": other}).data
+    assert compared["sections_a"] == 2
+    assert compared["sections_b"] == 2
+    assert compared["missing_in_a"] == ["Results"]
+    assert compared["missing_in_b"] == ["Methods"]
+
+    revised = as_input(
+        run_ok(
+            runner,
+            "document.word.create",
+            {
+                "headings": [
+                    {"text": "Intro", "level": 1},
+                    {"text": "Methods", "level": 1},
+                ],
+                "paragraphs": ["gamma"],
+            },
+        ).data["artifact"]
+    )
+    changed = run_ok(runner, "document.word.compare", {"a": base, "b": revised}).data
+    assert changed["missing_in_a"] == []
+    assert changed["missing_in_b"] == []
+    assert [item["section"] for item in changed["changed_sections"]] == ["Methods"]
+
 
 
 def test_office_metadata_read_set_clear(runner, ref, fixtures) -> None:
@@ -370,6 +552,85 @@ def test_files_list_rename_delete(runner, ref, fixtures) -> None:
     missing = runner.run("document.files.get", {"file_id": first["id"]})
     assert missing.error is not None
     assert missing.error.code == ErrorCode.NOT_FOUND
+
+
+def test_files_copy_move_categorise_and_search(runner, ref, fixtures) -> None:
+    people = ref(fixtures["people"])
+    image = ref(fixtures["image"])
+
+    copied = run_ok(
+        runner,
+        "document.files.copy",
+        {"file_id": people.file_id, "filename": "people-copy.csv"},
+    ).data
+    assert copied["file"]["filename"] == "people-copy.csv"
+    assert copied["file"]["id"] != people.file_id
+    assert (
+        runner.store.resolve(copied["file"]["id"]).path.read_bytes()
+        == fixtures["people"].read_bytes()
+    )
+
+    moved = run_ok(
+        runner,
+        "document.files.move",
+        {"file_ids": [copied["file"]["id"]], "category": "contact-lists"},
+    ).data
+    assert moved["files"][0]["category"] == "contact-lists"
+
+    tagged = run_ok(
+        runner,
+        "document.files.categorise",
+        {"file_ids": [image.file_id], "action": "add", "tags": ["photo", "raw"]},
+    ).data
+    assert set(tagged["files"][0]["tags"]) == {"photo", "raw"}
+
+    extended = run_ok(
+        runner,
+        "document.files.categorise",
+        {"file_ids": [image.file_id], "action": "add", "tags": ["photo", "portrait"]},
+    ).data
+    assert set(extended["files"][0]["tags"]) == {"photo", "raw", "portrait"}
+
+    removed = run_ok(
+        runner,
+        "document.files.categorise",
+        {"file_ids": [image.file_id], "action": "remove", "tags": ["raw"]},
+    ).data
+    assert set(removed["files"][0]["tags"]) == {"photo", "portrait"}
+
+    found = run_ok(
+        runner,
+        "document.files.list",
+        {"query": "contact", "category": "contact-lists"},
+    ).data
+    assert found["total"] == 1
+    assert found["files"][0]["filename"] == "people-copy.csv"
+
+    by_tag = run_ok(runner, "document.files.list", {"tags": ["portrait"]}).data
+    assert {item["id"] for item in by_tag["files"]} == {image.file_id}
+
+    sorted_desc = run_ok(
+        runner, "document.files.list", {"sort": "size", "direction": "desc"}
+    ).data
+    sizes = [item["size"] for item in sorted_desc["files"]]
+    assert sizes == sorted(sizes, reverse=True)
+
+    missing_tags = runner.run(
+        "document.files.categorise", {"file_ids": [image.file_id], "action": "set"}
+    )
+    assert missing_tags.error is not None
+    assert missing_tags.error.code == ErrorCode.INVALID_INPUT
+
+
+def test_archive_rar_reports_missing_engine(runner, ref, fixtures) -> None:
+    if status("rar").available:
+        pytest.skip("rar is installed; RAR creation would run")
+    result = runner.run(
+        "document.archive.create",
+        {"files": [ref(fixtures["people"])], "format": "rar"},
+    )
+    assert result.error is not None
+    assert result.error.code == ErrorCode.ENGINE_MISSING
 
 
 def test_image_convert_and_metadata(runner, ref, fixtures) -> None:

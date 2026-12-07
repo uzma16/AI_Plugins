@@ -189,6 +189,8 @@ def test_compare_identical_and_different(runner, ref, fixtures) -> None:
     same = run_ok(runner, "document.pdf.compare", {"a": simple, "b": simple})
     assert same.data["identical"] is True
     assert same.data["average_similarity"] == 1.0
+    assert same.data["pages_missing_in_a"] == []
+    assert same.data["pages_missing_in_b"] == []
 
     different = run_ok(
         runner,
@@ -196,6 +198,26 @@ def test_compare_identical_and_different(runner, ref, fixtures) -> None:
         {"a": simple, "b": ref(fixtures["table"])},
     )
     assert different.data["identical"] is False
+
+    two_pages = run_ok(
+        runner, "document.pdf.split", {"file": simple, "mode": "every_n", "every_n": 2}
+    ).data["parts"][0]["artifact"]
+
+    shorter = run_ok(
+        runner,
+        "document.pdf.compare",
+        {"a": simple, "b": as_input(two_pages)},
+    ).data
+    assert shorter["pages_missing_in_a"] == []
+    assert shorter["pages_missing_in_b"] == [3]
+
+    longer = run_ok(
+        runner,
+        "document.pdf.compare",
+        {"a": as_input(two_pages), "b": simple},
+    ).data
+    assert longer["pages_missing_in_a"] == [3]
+    assert longer["pages_missing_in_b"] == []
 
 
 def test_compress_lossless(runner, ref, fixtures) -> None:
